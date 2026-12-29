@@ -47,6 +47,8 @@ namespace GHelper
 
             InitializeComponent();
 
+            if (!CpuInfo.IsAMD) MoveTempLimitToCPU();
+
             fanSensorControl = new FanSensorControl(this);
 
             //float dpi = ControlHelper.GetDpiScale(this).Value;
@@ -391,6 +393,19 @@ namespace GHelper
             InitGPU();
         }
 
+        // Intel has no undervolting, so there is no Advanced tab. The temperature limit (or the driver
+        // button it needs) sits at the bottom of the CPU tab instead, below the "Apply Power Limits"
+        // checkbox, because it works without it.
+        private void MoveTempLimitToCPU()
+        {
+            foreach (var panel in new[] { panelTemperature, panelDownload })
+            {
+                panelPower.Controls.Add(panel);
+                panelPower.Controls.SetChildIndex(panel, 0);
+                panel.TabIndex = 100;
+            }
+        }
+
         public void InitCPU()
         {
             string name = CpuInfo.Name;
@@ -399,6 +414,7 @@ namespace GHelper
 
         public void ToggleNavigation(int index = 0)
         {
+            if (index == 2 && !CpuInfo.IsAMD) index = 0;
 
             SuspendLayout();
 
@@ -454,7 +470,7 @@ namespace GHelper
 
         private void ButtonReadLimits_Click(object? sender, EventArgs e)
         {
-            ShowLabelRisky(CpuInfo.IsAMD ? modeControl.ReadRyzenLimits() : modeControl.ReadIntelTemp());
+            ShowLabelRisky(modeControl.ReadRyzenLimits());
         }
 
         private void TrackIntelTemp_Scroll(object? sender, EventArgs e)
@@ -494,7 +510,7 @@ namespace GHelper
 
             VisualiseAdvanced();
 
-            buttonAdvanced.Visible = true;
+            buttonAdvanced.Visible = CpuInfo.IsAMD;
 
         }
 
@@ -505,6 +521,7 @@ namespace GHelper
 
             panelPawnIO.Visible   = installed;
             panelDownload.Visible = !installed;
+            if (!CpuInfo.IsAMD) panelTemperature.Visible = installed;
 
             if (installed)
             {
@@ -512,13 +529,6 @@ namespace GHelper
                 labelRisky.Visible         = CpuInfo.IsSupportedUV();
                 panelUV.Visible            = CpuInfo.IsSupportedUV();
                 panelUViGPU.Visible        = CpuInfo.IsSupportedUViGPU();
-
-                if (!CpuInfo.IsAMD)
-                {
-                    // No undervolting here, and the slider applies by itself
-                    panelAdvancedApply.Visible  = false;
-                    panelAdvancedAlways.Visible = false;
-                }
             }
 
             labelUV.Text     = trackUV.Value.ToString();

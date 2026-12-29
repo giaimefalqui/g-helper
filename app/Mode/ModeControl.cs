@@ -699,15 +699,6 @@ namespace GHelper.Mode
                 Logger.WriteLine($"CPU Temp was changed to {current.Value.Celsius}°C by something else, restored {temp}°C {status} (x{_tempRestores})");
         }
 
-        public string ReadIntelTemp()
-        {
-            var limit = GetMsr()?.GetTempLimit();
-            if (limit is not { } l) return string.Empty;
-            string line = $"CPU Temp limit: {l.Celsius}°C (TjMax {l.TjMax}°C, offset {l.Offset})";
-            Logger.WriteLine(line);
-            return line;
-        }
-
         public void ResetRyzen()
         {
             if (!CpuInfo.IsAMD)

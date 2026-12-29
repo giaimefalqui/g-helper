@@ -21,7 +21,7 @@ namespace GHelper.AutoUpdate
         {
             settings = settingsForm;
             var appVersion = new Version(Assembly.GetExecutingAssembly().GetName().Version.ToString());
-            settings.SetVersionLabel(Properties.Strings.VersionLabel + $": {appVersion.Major}.{appVersion.Minor}.{appVersion.Build}");
+            settings.SetVersionLabel(Properties.Strings.VersionLabel + $": {appVersion.Major}.{appVersion.Minor}.{appVersion.Build} custom");
         }
 
         public void CheckForUpdates()
@@ -37,9 +37,13 @@ namespace GHelper.AutoUpdate
             });
         }
 
+        // Custom build: the official exe would replace this one and lose the Intel CPU temperature
+        // limit, so new versions are only announced and the click opens the releases page.
+        private const bool customBuild = true;
+
         public void Update()
         {
-            if (update)
+            if (update && !customBuild)
             {
                 Task.Run(() =>
                 {
@@ -96,6 +100,13 @@ namespace GHelper.AutoUpdate
 
                     if (gitVersion.CompareTo(appVersion) > 0)
                     {
+                        if (customBuild)
+                        {
+                            Logger.WriteLine($"Official version {tag} is available, custom build stays on {appVersion}");
+                            settings.SetVersionLabel($"{appVersion.Major}.{appVersion.Minor}.{appVersion.Build} custom (official: {tag})", true);
+                            return;
+                        }
+
                         versionUrl = url;
                         update = true;
                         settings.SetVersionLabel(Properties.Strings.DownloadUpdate + $": {appVersion.Major}.{appVersion.Minor}.{appVersion.Build} → {tag}", true);

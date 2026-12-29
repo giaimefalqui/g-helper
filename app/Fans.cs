@@ -277,7 +277,14 @@ namespace GHelper
 
             trackUV.Scroll += TrackUV_Scroll;
             trackUViGPU.Scroll += TrackUV_Scroll;
-            trackTemp.Scroll += TrackUV_Scroll;
+            if (CpuInfo.IsAMD) trackTemp.Scroll += TrackUV_Scroll;
+            else
+            {
+                // Same behaviour as the power and GPU sliders: saved for the mode, applied on release
+                trackTemp.Scroll += TrackIntelTemp_Scroll;
+                trackTemp.MouseUp += (_, _) => ApplyIntelTemp();
+                trackTemp.KeyUp += (_, _) => ApplyIntelTemp();
+            }
 
             buttonApplyAdvanced.Click += ButtonApplyAdvanced_Click;
             buttonReadLimits.Click += ButtonReadLimits_Click;
@@ -447,7 +454,18 @@ namespace GHelper
 
         private void ButtonReadLimits_Click(object? sender, EventArgs e)
         {
-            ShowLabelRisky(modeControl.ReadRyzenLimits());
+            ShowLabelRisky(CpuInfo.IsAMD ? modeControl.ReadRyzenLimits() : modeControl.ReadIntelTemp());
+        }
+
+        private void TrackIntelTemp_Scroll(object? sender, EventArgs e)
+        {
+            AppConfig.SetMode("cpu_temp", trackTemp.Value);
+            VisualiseAdvanced();
+        }
+
+        private void ApplyIntelTemp()
+        {
+            Task.Run(() => modeControl.SetIntelTemp(true));
         }
 
         private void ShowLabelRisky(string text)
@@ -476,7 +494,7 @@ namespace GHelper
 
             VisualiseAdvanced();
 
-            buttonAdvanced.Visible = CpuInfo.IsAMD;
+            buttonAdvanced.Visible = true;
 
         }
 
@@ -494,6 +512,13 @@ namespace GHelper
                 labelRisky.Visible         = CpuInfo.IsSupportedUV();
                 panelUV.Visible            = CpuInfo.IsSupportedUV();
                 panelUViGPU.Visible        = CpuInfo.IsSupportedUViGPU();
+
+                if (!CpuInfo.IsAMD)
+                {
+                    // No undervolting here, and the slider applies by itself
+                    panelAdvancedApply.Visible  = false;
+                    panelAdvancedAlways.Visible = false;
+                }
             }
 
             labelUV.Text     = trackUV.Value.ToString();

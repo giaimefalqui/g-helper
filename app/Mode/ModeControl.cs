@@ -41,7 +41,30 @@ namespace GHelper.Mode
             }
         }
 
-        public static bool IsPawnAvailable()  => GetSmu() != null;
+        private static IntelMsr? _msr;
+
+        private static IntelMsr? GetMsr()
+        {
+            if (CpuInfo.IsAMD) return null;
+            lock (_smuLock)
+            {
+                if (_msr != null) return _msr;
+                var msr = new IntelMsr();
+                if (!msr.Initialize(System.Reflection.Assembly.GetExecutingAssembly()))
+                {
+                    msr.Dispose();
+                    return null;
+                }
+                _msr = msr;
+                var limit = msr.GetTempLimit();
+                Logger.WriteLine(limit is { } l
+                    ? $"Intel MSR Init: CPU Temp limit {l.Celsius}°C (TjMax {l.TjMax}, offset {l.Offset}{(l.Locked ? ", locked" : "")})"
+                    : "Intel MSR Init: can't read CPU Temp limit");
+                return _msr;
+            }
+        }
+
+        public static bool IsPawnAvailable()  => CpuInfo.IsAMD ? GetSmu() != null : GetMsr() != null;
         public static bool IsPawnInstalled()   => RyzenSmuService.IsPawnInstalled();
 
         static System.Timers.Timer? reapplyTimer;
@@ -51,7 +74,8 @@ namespace GHelper.Mode
 
         public ModeControl()
         {
-            int reapplyTime = AppConfig.Get("reapply_time", IsReapplyTempRequired() ? 30 : 0);
+            // Intel: firmware can restore its own limit after a mode change or sleep, so check on it.
+            int reapplyTime = AppConfig.Get("reapply_time", !CpuInfo.IsAMD ? 15 : IsReapplyTempRequired() ? 30 : 0);
             if (reapplyTime > 0)
             {
                 reapplyTimer = new System.Timers.Timer(reapplyTime * 1000);
@@ -80,6 +104,12 @@ namespace GHelper.Mode
 
         private void ReapplyTimer_Elapsed(object? sender, System.Timers.ElapsedEventArgs e)
         {
+            if (!CpuInfo.IsAMD)
+            {
+                CheckIntelTemp();
+                return;
+            }
+
             SetCPUTemp(AppConfig.GetMode("cpu_temp"));
             SetRyzenPower();
         }
@@ -608,8 +638,84 @@ namespace GHelper.Mode
             }
         }
 
+        // Intel CPU temperature limit, stored per mode in the same cpu_temp_N keys as on AMD.
+        // A mode without a limit gets the factory value. While no mode has a limit, the register
+        // is left alone, so tools such as ThrottleStop keep working as before.
+        private static int GetIntelTemp(int mode)
+        {
+            int temp = AppConfig.Get("cpu_temp_" + mode);
+            return temp >= CpuInfo.MinTemp && temp < CpuInfo.DefaultTemp ? temp : CpuInfo.DefaultTemp;
+        }
+
+        private bool IsIntelTempUsed() =>
+            _cpuTemp != CpuInfo.DefaultTemp || Modes.GetList().Any(mode => GetIntelTemp(mode) != CpuInfo.DefaultTemp);
+
+        private int _tempRestores = 0;
+
+        public string SetIntelTemp(bool launchAsAdmin = false)
+        {
+            if (CpuInfo.IsAMD) return string.Empty;
+            if (!IsIntelTempUsed())
+            {
+                SetReapplyEnabled(false);
+                return string.Empty;
+            }
+
+            if (!ProcessHelper.IsUserAdministrator())
+            {
+                if (launchAsAdmin) ProcessHelper.RunAsAdmin("uv");
+                return string.Empty;
+            }
+
+            var msr = GetMsr();
+            if (msr == null)
+            {
+                Logger.WriteLine("CPU Temp: PawnIO driver not available");
+                return string.Empty;
+            }
+
+            int temp = GetIntelTemp(Modes.GetCurrent());
+            var status = msr.SetTempLimit(temp);
+            Logger.WriteLine($"CPU Temp: {temp}°C {status}");
+            if (status == IntelMsr.TempLimitResult.OK) _cpuTemp = temp;
+
+            _tempRestores = 0;
+            SetReapplyEnabled(status == IntelMsr.TempLimitResult.OK && temp != CpuInfo.DefaultTemp);
+            return $"CPU Temp {temp}°C: {status}";
+        }
+
+        private void CheckIntelTemp()
+        {
+            var msr = GetMsr();
+            int temp = GetIntelTemp(Modes.GetCurrent());
+            if (msr == null || temp != _cpuTemp) return;   // a mode change is still being applied
+
+            var current = msr.GetTempLimit();
+            if (current is null || current.Value.Celsius == temp) return;
+
+            var status = msr.SetTempLimit(temp);
+            _tempRestores++;
+            if (_tempRestores <= 5 || _tempRestores % 100 == 0)
+                Logger.WriteLine($"CPU Temp was changed to {current.Value.Celsius}°C by something else, restored {temp}°C {status} (x{_tempRestores})");
+        }
+
+        public string ReadIntelTemp()
+        {
+            var limit = GetMsr()?.GetTempLimit();
+            if (limit is not { } l) return string.Empty;
+            string line = $"CPU Temp limit: {l.Celsius}°C (TjMax {l.TjMax}°C, offset {l.Offset})";
+            Logger.WriteLine(line);
+            return line;
+        }
+
         public void ResetRyzen()
         {
+            if (!CpuInfo.IsAMD)
+            {
+                SetIntelTemp();
+                return;
+            }
+
             if (_cpuUV != 0) SetUV(0);
             if (_igpuUV != 0) SetUViGPU(0);
             if (_cpuTemp != CpuInfo.DefaultTemp) SetCPUTemp(CpuInfo.DefaultTemp, true);
@@ -618,7 +724,11 @@ namespace GHelper.Mode
 
         public void AutoRyzen()
         {
-            if (!CpuInfo.IsAMD) return;
+            if (!CpuInfo.IsAMD)
+            {
+                SetIntelTemp();
+                return;
+            }
 
             if (AppConfig.IsApplyUV()) SetRyzen();
             else ResetRyzen();

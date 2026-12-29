@@ -32,8 +32,10 @@ namespace PawnIO
         public static int MaxCPUUV   => AppConfig.Get("max_uv",        0);
         public static int MinIGPUUV  => AppConfig.Get("min_igpu_uv", -30);
         public static int MaxIGPUUV  => AppConfig.Get("max_igpu_uv",   0);
-        public static int MinTemp    => AppConfig.Get("min_temp",     75);
-        public static int DefaultTemp=> AppConfig.Get("max_temp",     96);
+        // On Intel the limit is TjMax minus the TCC (PROCHOT) offset. The G634JZ BIOS ships with
+        // an offset of 5, so the top of the slider (95°C) is the factory value.
+        public static int MinTemp    => AppConfig.Get("min_temp",     IsAMD ? 75 : 60);
+        public static int DefaultTemp=> AppConfig.Get("max_temp",     IsAMD ? 96 : 95);
 
         public static bool IsSupportedUV()
             => Name.Contains("RYZEN AI MAX") ||

@@ -6,6 +6,17 @@ namespace PawnIO
     {
         private const uint MSR_RAPL_POWER_UNIT   = 0x606;
         private const uint MSR_PKG_ENERGY_STATUS = 0x611;
+        private const uint MSR_PLATFORM_INFO      = 0x0CE;
+        private const uint MSR_TEMPERATURE_TARGET = 0x1A2;
+
+        // IA32_TEMPERATURE_TARGET: TjMax in [23:16], TCC activation offset in [29:24], lock in [31].
+        // Same layout as intel_tcc.c in Linux and the "PROCHOT Offset" field in ThrottleStop.
+        private const int  TCC_OFFSET_SHIFT = 24;
+        private const ulong TCC_OFFSET_MASK = 0x3F;
+        private const ulong TCC_LOCKED      = 1UL << 31;
+        private const ulong TCC_PROGRAMMABLE = 1UL << 30;   // in MSR_PLATFORM_INFO
+
+        private readonly object _tempLock = new();
 
         private readonly PawnIOWrapper _io = new();
         private bool _init;
@@ -55,6 +66,52 @@ namespace PawnIO
             _lastTick = tick;
 
             return (float)(joules / seconds);
+        }
+
+        public enum TempLimitResult { OK, NotSupported, Locked, OutOfRange, ReadFailed, WriteFailed }
+
+        public readonly record struct TempLimit(int TjMax, int Offset, bool Locked)
+        {
+            public int Celsius => TjMax - Offset;
+        }
+
+        public static TempLimit DecodeTempTarget(ulong raw) => new(
+            (int)((raw >> 16) & 0xFF),
+            (int)((raw >> TCC_OFFSET_SHIFT) & TCC_OFFSET_MASK),
+            (raw & TCC_LOCKED) != 0);
+
+        // Changes only the offset field; every other bit is written back as it was read.
+        public static ulong EncodeTempTarget(ulong raw, int offset) =>
+            (raw & ~(TCC_OFFSET_MASK << TCC_OFFSET_SHIFT)) | ((ulong)offset << TCC_OFFSET_SHIFT);
+
+        public TempLimit? GetTempLimit()
+        {
+            if (!_init || !ReadMsr(MSR_TEMPERATURE_TARGET, out ulong raw)) return null;
+            var limit = DecodeTempTarget(raw);
+            return limit.TjMax is >= 80 and <= 125 ? limit : null;
+        }
+
+        public TempLimitResult SetTempLimit(int celsius)
+        {
+            lock (_tempLock)
+            {
+                if (!_init || !ReadMsr(MSR_PLATFORM_INFO, out ulong platform)) return TempLimitResult.ReadFailed;
+                if ((platform & TCC_PROGRAMMABLE) == 0) return TempLimitResult.NotSupported;
+
+                if (!ReadMsr(MSR_TEMPERATURE_TARGET, out ulong raw)) return TempLimitResult.ReadFailed;
+                var current = DecodeTempTarget(raw);
+                if (current.TjMax is < 80 or > 125) return TempLimitResult.NotSupported;
+                if (current.Celsius == celsius) return TempLimitResult.OK;
+                if (current.Locked) return TempLimitResult.Locked;
+
+                int offset = current.TjMax - celsius;
+                if (offset < 0 || offset > (int)TCC_OFFSET_MASK) return TempLimitResult.OutOfRange;
+
+                if (!_io.Execute("ioctl_write_msr", new ulong[] { MSR_TEMPERATURE_TARGET, EncodeTempTarget(raw, offset) }, null))
+                    return TempLimitResult.WriteFailed;
+
+                return GetTempLimit()?.Celsius == celsius ? TempLimitResult.OK : TempLimitResult.WriteFailed;
+            }
         }
 
         private bool ReadMsr(uint msr, out ulong value)
